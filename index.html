@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Lo Apunto</title>
+<meta name="description" content="Lo Apunto, la lista de la compra compartida de casa: apunta lo que falta y se sincroniza al momento en todos los móviles.">
+<meta name="theme-color" content="#17603f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Lo Apunto">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css?v=20261208212801">
+</head>
+<body data-screen="load">
+
+<section class="scr" id="s-load"><div class="splash"><img src="icons/icon-192.png" alt="" width="96" height="96"><p>Cargando…</p></div></section>
+
+<section class="scr" id="s-setup"><div class="card center">
+  <h1>Falta configurar</h1>
+  <p>Esta copia de la app todavía no está conectada a su base de datos. Si eres quien la instala, sigue la guía de puesta en marcha.</p>
+</div></section>
+
+<section class="scr" id="s-welcome"><div class="hero">
+  <img src="icons/icon-192.png" alt="" width="84" height="84">
+  <h1>Lo Apunto</h1>
+  <p class="lead">Apuntad lo que falta y lo veréis al momento en todos los móviles. Gratis y sin anuncios.</p>
+</div>
+<form class="card" id="f-welcome" novalidate>
+  <label class="f">¿Cómo te llamas?<input id="w-name" name="name" maxlength="30" autocomplete="given-name" placeholder="Tu nombre" required></label>
+  <button class="primary big" type="submit" value="create">Empezar una lista nueva</button>
+  <details class="joinbox" id="w-joinbox">
+    <summary>Me han pasado un enlace o código</summary>
+    <label class="f">Pega aquí el enlace o el código<input id="w-code" name="code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…?unirse=… o el código"></label>
+    <button class="ib big" type="submit" value="join">Unirme a esa lista</button>
+  </details>
+  <p class="err" id="w-err" role="alert"></p>
+</form></section>
+
+<section class="scr" id="s-join"><div class="hero">
+  <img src="icons/icon-192.png" alt="" width="84" height="84">
+  <h1>Te han invitado a una lista de la compra</h1>
+  <p class="lead">Al unirte veréis la misma lista y cada cambio aparecerá al momento en los dos móviles.</p>
+</div>
+<form class="card" id="f-join" novalidate>
+  <label class="f">¿Cómo te llamas?<input id="j-name" name="name" maxlength="30" autocomplete="given-name" placeholder="Tu nombre" required></label>
+  <p class="hint" id="j-warn" hidden>Dejarás de ver la lista que tienes ahora en este móvil.</p>
+  <button class="primary big" type="submit">Unirme</button>
+  <button class="link" type="button" id="j-cancel">Ahora no</button>
+  <p class="err" id="j-err" role="alert"></p>
+</form></section>
+
+<section class="scr" id="s-app">
+<header class="top"><div class="wrap">
+  <div class="row"><h1 id="hname">Lo Apunto</h1><span class="pill" id="sync" role="status"><i></i><span>Conectando…</span></span>
+  <button class="hb" id="b-house" type="button" aria-label="Casa, invitar y ajustes"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5M5.5 10v10h13V10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 20v-5h4v5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button></div>
+  <nav class="tabs" id="tabs" aria-label="Listas"></nav>
+</div></header>
+<main class="wrap">
+  <div class="banner" id="install" hidden></div>
+  <div class="head"><h2 id="lname"></h2><button class="ib sm" id="b-list" type="button">Opciones</button></div>
+  <form class="add" id="f-add" autocomplete="off">
+    <input id="inp" list="sug" placeholder="¿Qué falta?" aria-label="Producto que falta" enterkeyhint="done" autocapitalize="sentences" maxlength="300">
+    <button class="go" type="submit" aria-label="Añadir">Añadir</button>
+  </form>
+  <datalist id="sug"></datalist>
+  <div id="habit"></div>
+  <div id="list"></div>
+  <div id="cart"></div>
+  <p class="foot">Escribe la cantidad delante («3 yogures») o separa varios con comas. Toca un producto para editarlo, ponerle nota o marcarlo como urgente.</p>
+</main>
+</section>
+
+<div class="ov" id="ov"><div class="sheet" role="dialog" aria-modal="true" id="sheet"></div></div>
+<div class="toast" id="toast" role="status" aria-live="polite"><span id="tmsg"></span><button id="tbtn" type="button"></button></div>
+<script src="app.js?v=20261208212801" type="module"></script>
+</body>
+</html>
