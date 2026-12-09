@@ -1,0 +1,62 @@
+# Lo Apunto · robot de precios
+name: Precios de los supermercados
+
+on:
+  schedule:
+    - cron: '15 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: precios
+
+jobs:
+  precios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    env:
+      CODIGO_POSTAL: '28933'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Instalar lo necesario
+        run: |
+          pip install --quiet httpx 'camoufox[geoip]'
+          python -m camoufox fetch
+
+      - name: Traer los precios de ayer
+        run: |
+          mkdir -p anterior
+          if git fetch --quiet --depth 1 origin precios; then git archive FETCH_HEAD | tar -x -C anterior; fi
+          ls anterior
+
+      - name: Mirar los precios de hoy
+        run: python precios/recoger.py --salida salida --anterior anterior
+
+      - name: Guardar en la rama «precios»
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ -f salida/estado.json ] || { echo "No hay datos nuevos"; exit 0; }
+          cd salida
+          git init --quiet -b precios
+          git add -A
+          git -c user.name='Lo Apunto' -c user.email='lo-apunto@users.noreply.github.com' commit --quiet -m "Precios $(date -u +%F)"
+          git push --quiet --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" precios
+          echo "Guardado. Resumen:"; cat estado.json
+
+      - name: Mantenerlo activo
+        run: |
+          ultimo=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - ultimo )) -gt 2592000 ]; then
+            date -u +%F > precios/ultima-revision.txt
+            git add precios/ultima-revision.txt
+            git -c user.name='Lo Apunto' -c user.email='lo-apunto@users.noreply.github.com' commit --quiet -m 'Robot de precios activo'
+            git push --quiet
+          fi
