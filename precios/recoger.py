@@ -113,7 +113,10 @@ def escala(u: str):
     return 1.0, ''
 
 
-def producto(pid, nombre, precio, ref=0.0, uni='', texto_tamano=''):
+IMG: dict[str, str] = {}  # id -> foto del producto (se guarda aparte: solo la usa el buscador)
+
+
+def producto(pid, nombre, precio, ref=0.0, uni='', texto_tamano='', img=None):
     """Fila compacta. Si la web no da el precio por kg/l, se calcula con el tamaño del nombre."""
     precio = round(num(precio), 2)
     nombre = re.sub(r'\s+', ' ', str(nombre or '')).strip()
@@ -129,6 +132,12 @@ def producto(pid, nombre, precio, ref=0.0, uni='', texto_tamano=''):
             ref, uni = precio / cant, u
         else:
             ref, uni = 0.0, ''
+    if isinstance(img, list):
+        img = img[0] if img else None
+    if isinstance(img, dict):
+        img = img.get('url') or img.get('src')
+    if isinstance(img, str) and img.startswith(('http', '/')):
+        IMG[str(pid)] = img[:300]
     return [str(pid), nombre[:120], precio, round(ref, 2), uni, HOY]
 
 
@@ -228,7 +237,7 @@ def mercadona(_ctx):
                     fmt = ' '.join(str(x) for x in (p.get('packaging'), pi.get('unit_size'), pi.get('size_format')) if x)
                     fila = producto(p.get('id'), nombre + (f' ({fmt})' if fmt else ''),
                                     pi.get('unit_price'), pi.get('reference_price') or pi.get('bulk_price'),
-                                    pi.get('reference_format') or '', fmt)
+                                    pi.get('reference_format') or '', fmt, img=p.get('thumbnail'))
                     if fila:
                         out[fila[0]] = fila
         return list(out.values())
@@ -261,7 +270,7 @@ def lidl(_ctx):
                             break
                 nombre = data.get('fullTitle') or data.get('title') or ''
                 link = data.get('canonicalUrl') or ''
-                fila = producto(link or data.get('productId'), nombre + (f' ({pack})' if pack and pack.lower() != 'a granel' else ''), precio, 0, '', pack)
+                fila = producto(link or data.get('productId'), nombre + (f' ({pack})' if pack and pack.lower() != 'a granel' else ''), precio, 0, '', pack, img=data.get('image'))
                 if fila:
                     out[fila[0]] = fila
             if leidos >= (d.get('numFound') or 0):
@@ -294,7 +303,8 @@ def aldi(_ctx):
                     nombre = (p.get('name') or '') + (f" ({p['salesUnit']})" if p.get('salesUnit') else '')
                     marca = p.get('brandName') or ''
                     fila = producto(p.get('productSlug') or p.get('objectID'), (marca + ' ' if marca and norm(marca) not in norm(nombre) else '') + nombre,
-                                    precio, bp.get('basePriceValue'), bp.get('basePriceScale') or '', p.get('salesUnit') or nombre)
+                                    precio, bp.get('basePriceValue'), bp.get('basePriceScale') or '', p.get('salesUnit') or nombre,
+                                    img=next((x.get('url') for x in p.get('assets') or [] if x.get('type') == 'primary'), None))
                     if fila:
                         out[fila[0]] = fila
                 if page + 1 >= (d.get('nbPages') or 1):
@@ -314,7 +324,8 @@ def _dia_filas(d, out):
     for it in d.get('search_items') or []:
         pr = it.get('prices') or {}
         fila = producto(it.get('url') or it.get('object_id'), it.get('display_name'), pr.get('price'),
-                        pr.get('price_per_unit'), pr.get('measure_unit') or '')
+                        pr.get('price_per_unit'), pr.get('measure_unit') or '',
+                        img=('https://www.dia.es' + it['image']) if str(it.get('image') or '').startswith('/') else it.get('image'))
         if fila:
             out[fila[0]] = fila
 
@@ -357,7 +368,7 @@ def _carrefour_filas(d, out):
         m = re.search(r'(\d+(?:[.,]\d+)?)\s*€?\s*/\s*([a-zA-Z]+)', str(ppu))
         ref, u = (num(m.group(1)), m.group(2)) if m else (0, '')
         nombre = it.get('display_name') or it.get('name')
-        fila = producto(it.get('url') or it.get('product_id'), nombre, precio, ref, u or it.get('measure_unit') or '')
+        fila = producto(it.get('url') or it.get('product_id'), nombre, precio, ref, u or it.get('measure_unit') or '', img=it.get('image_path'))
         if fila:
             out[fila[0]] = fila
 
@@ -380,7 +391,8 @@ def _alcampo_filas(d, out):
         for p in g.get('decoratedProducts') or []:
             up = p.get('unitPrice') or {}
             fila = producto(p.get('retailerProductId') or p.get('productId'), p.get('name'),
-                            (p.get('price') or {}).get('amount'), (up.get('price') or {}).get('amount'), up.get('unitName') or '')
+                            (p.get('price') or {}).get('amount'), (up.get('price') or {}).get('amount'), up.get('unitName') or '',
+                            img=p.get('images'))
             if fila:
                 out[fila[0]] = fila
 
@@ -436,7 +448,7 @@ def _ld_producto(html, ruta):
             if isinstance(n, dict) and 'Product' in str(n.get('@type')):
                 of = n.get('offers') or {}
                 of = of[0] if isinstance(of, list) and of else of
-                return producto(ruta, n.get('name'), (of or {}).get('price'))
+                return producto(ruta, n.get('name'), (of or {}).get('price'), img=n.get('image'))
     return None
 
 
@@ -595,9 +607,13 @@ def main():
         if nombre not in solo:
             if prev:
                 json.dump(prev, open(os.path.join(a.salida, nombre + '.json'), 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
+                fotos = leer(os.path.join(a.anterior, nombre + '.img.json'))
+                if fotos:
+                    json.dump(fotos, open(os.path.join(a.salida, nombre + '.img.json'), 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
             continue
         log(f'== {nombre}')
         ctx = {'terminos': terminos, 'anterior': anterior, 'parcial': False}
+        IMG.clear()
         t0, error, nuevos = time.monotonic(), '', []
         try:
             nuevos = SUPERS[nombre](ctx) or []
@@ -619,6 +635,11 @@ def main():
             filas.update({p[0]: p for p in nuevos})
             filas = list(filas.values())
         if filas:
+            fotos = (leer(os.path.join(a.anterior, nombre + '.img.json')) if a.anterior else None) or {}
+            fotos.update(IMG if ok else {})
+            ids = {p[0] for p in filas}
+            json.dump({k: v for k, v in fotos.items() if k in ids}, open(os.path.join(a.salida, nombre + '.img.json'), 'w', encoding='utf-8'),
+                      ensure_ascii=False, separators=(',', ':'))
             json.dump({'s': nombre, 'at': estado['at'] if ok else prev.get('at'), 'p': filas},
                       open(os.path.join(a.salida, nombre + '.json'), 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
         estado['s'][nombre] = {'ok': ok, 'n': len(filas), 'hoy': len(nuevos), 'seg': seg, 'error': error,
