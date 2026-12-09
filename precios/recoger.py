@@ -70,7 +70,7 @@ UNIDADES = {
 }
 _RE_MULTI = re.compile(r'(\d+)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(kg|kilos?|grs?|g|litros?|lt|l|ml|cl)\b')
 _RE_TAM = re.compile(r'(\d+(?:[.,]\d+)?)\s*(kg|kilos?|grs?|g|litros?|lt|l|ml|cl)\b')
-_RE_UDS = re.compile(r'(\d+)\s*(?:unidades|unidad|uds?|u)\b')
+_RE_UDS = re.compile(r'(\d+)(?:[.,]0+)?\s*(?:unidades|unidad|uds?|u)\b')
 
 
 def tamano(texto: str):
@@ -91,14 +91,26 @@ def tamano(texto: str):
 
 
 def unidad(u: str) -> str:
-    u = norm(u).strip().lstrip('1 ').strip()
-    if u in ('kg', 'kilo', 'kilos', 'per_kg'):
-        return 'kg'
-    if u in ('l', 'litro', 'litros', 'lt', 'per_litre'):
-        return 'L'
-    if u in ('ud', 'u', 'unidad', 'unidades', 'each', 'unit', 'docena'):
-        return 'ud'
-    return ''
+    return escala(u)[1]
+
+
+def escala(u: str):
+    """'kg' -> (1, 'kg'); '100 ml' -> (0.1, 'L'): cuánto de la unidad base mide la escala del precio de referencia."""
+    m = re.match(r'^\s*(\d+(?:[.,]\d+)?)?\s*([a-z_]+)', norm(u))
+    if not m:
+        return 1.0, ''
+    n = float(m.group(1).replace(',', '.')) if m.group(1) else 1.0
+    t = m.group(2)
+    if t in UNIDADES:
+        div, base = UNIDADES[t]
+        return n / div, base
+    if t in ('per_kg',):
+        return n, 'kg'
+    if t in ('per_litre',):
+        return n, 'L'
+    if t in ('ud', 'u', 'unidad', 'unidades', 'each', 'unit', 'docena'):
+        return n * (12 if t == 'docena' else 1), 'ud'
+    return 1.0, ''
 
 
 def producto(pid, nombre, precio, ref=0.0, uni='', texto_tamano=''):
@@ -107,7 +119,8 @@ def producto(pid, nombre, precio, ref=0.0, uni='', texto_tamano=''):
     nombre = re.sub(r'\s+', ' ', str(nombre or '')).strip()
     if not pid or not nombre or precio <= 0:
         return None
-    ref, uni = num(ref), unidad(uni)
+    k, uni = escala(uni)
+    ref = num(ref) / k if k > 0 else 0.0
     if (not ref or not uni) and re.search(r'\(\s*(kg|kilo)\s*\)|\bgranel\b.*\bkg\b|\bel kilo\b', norm(nombre + ' ' + texto_tamano)):
         ref, uni = precio, 'kg'  # se vende a granel: el precio ya es por kilo
     if not ref or not uni:
@@ -413,44 +426,100 @@ def alcampo(ctx):
 _LD = re.compile(r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', re.S)
 
 
+def _ld_producto(html, ruta):
+    for bloque in _LD.findall(html):
+        try:
+            d = json.loads(bloque)
+        except ValueError:
+            continue
+        for n in (d if isinstance(d, list) else d.get('@graph', [d]) if isinstance(d, dict) else []):
+            if isinstance(n, dict) and 'Product' in str(n.get('@type')):
+                of = n.get('offers') or {}
+                of = of[0] if isinstance(of, list) and of else of
+                return producto(ruta, n.get('name'), (of or {}).get('price'))
+    return None
+
+
 def ahorramas(ctx):
     base = 'https://www.ahorramas.com'
+    prev = {p[0]: p[5] for p in ctx['anterior']}
+    ctx['parcial'] = True  # lo no visitado hoy se conserva de días anteriores
+    out = {}
     with cliente(headers={'Accept': 'text/html,application/xhtml+xml,*/*'}) as c:
-        xml = pedir(c, 'GET', base + '/sitemap_0-product.xml').text
+        r = c.get(base + '/sitemap_0-product.xml')
+        urls = re.findall(r'<loc>\s*([^<\s]+)\s*</loc>', r.text)
+        if urls:
+            log(f'  [ahorramas] {len(urls)} fichas en el sitemap')
+            urls.sort(key=lambda u: prev.get(u.replace(base, ''), 0))
+            limite = time.monotonic() + 40 * 60
+
+            def una(u):
+                if time.monotonic() > limite:
+                    return None
+                try:
+                    rr = c.get(u)
+                    return _ld_producto(rr.text, u.replace(base, '')) if rr.status_code == 200 else None
+                except Exception:  # noqa: BLE001
+                    return None
+            with ThreadPoolExecutor(6) as ex:
+                for fila in ex.map(una, urls):
+                    if fila:
+                        out[fila[0]] = fila
+            if len(out) > 50:
+                return list(out.values())
+        aviso = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', r.text))[:120]
+        log(f'  [ahorramas] acceso directo sin datos (HTTP {r.status_code}: {aviso}); se prueba con navegador')
+    asyncio.run(_ahorramas_navegador(base, prev, out))
+    if not out:
+        raise RuntimeError(f'la web no deja leer precios (HTTP {r.status_code}: {aviso})')
+    return list(out.values())
+
+
+async def _ahorramas_navegador(base, prev, out):
+    """Con un Firefox real: lee el sitemap y las fichas desde la propia web (de 8 en 8)."""
+    from camoufox.async_api import AsyncCamoufox
+    js_lote = """async (urls) => Promise.all(urls.map(async u => { try { const r = await fetch(u, {credentials: 'include'});
+      return r.ok ? await r.text() : ''; } catch (e) { return ''; } }))"""
+    async with AsyncCamoufox(headless=True, geoip=True, locale='es-ES') as browser:
+        page = await browser.new_page()
+        await page.goto(base + '/', wait_until='domcontentloaded', timeout=90_000)
+        await asyncio.sleep(5)
+        try:
+            await page.click('#onetrust-accept-btn-handler', timeout=2_500)
+        except Exception:  # noqa: BLE001
+            pass
+        xml = (await page.evaluate(js_lote, [base + '/sitemap_0-product.xml']))[0]
         urls = re.findall(r'<loc>\s*([^<\s]+)\s*</loc>', xml)
-        log(f'  [ahorramas] {len(urls)} fichas en el sitemap')
-        # Primero las que no tenemos o llevan más días sin mirar: así en unos días se recorre todo.
-        prev = {p[0]: p[5] for p in ctx['anterior']}
+        log(f'  [ahorramas] navegador: {len(urls)} fichas en el sitemap')
         urls.sort(key=lambda u: prev.get(u.replace(base, ''), 0))
         limite = time.monotonic() + 40 * 60
-        out = {}
-
-        def una(u):
+        for i in range(0, len(urls), 8):
             if time.monotonic() > limite:
-                return None
-            try:
-                r = c.get(u)
-                if r.status_code != 200:
-                    return None
-            except Exception:  # noqa: BLE001
-                return None
-            for bloque in _LD.findall(r.text):
-                try:
-                    d = json.loads(bloque)
-                except ValueError:
-                    continue
-                for n in (d if isinstance(d, list) else d.get('@graph', [d]) if isinstance(d, dict) else []):
-                    if isinstance(n, dict) and 'Product' in str(n.get('@type')):
-                        of = n.get('offers') or {}
-                        of = of[0] if isinstance(of, list) and of else of
-                        return producto(u.replace(base, ''), n.get('name'), (of or {}).get('price'))
-            return None
-        with ThreadPoolExecutor(6) as ex:
-            for fila in ex.map(una, urls):
+                break
+            lote = urls[i:i + 8]
+            for u, html in zip(lote, await page.evaluate(js_lote, lote)):
+                fila = _ld_producto(html, u.replace(base, '')) if html else None
                 if fila:
                     out[fila[0]] = fila
-        ctx['parcial'] = True  # lo no visitado hoy se conserva de días anteriores
-        return list(out.values())
+            await asyncio.sleep(0.3)
+        if not urls:
+            # Sin sitemap: se usa el buscador de la web con las búsquedas habituales.
+            log('  [ahorramas] sin sitemap; se usa el buscador')
+            js_busca = """() => [...document.querySelectorAll('[data-pid]')].map(t => {
+              const a = t.querySelector('a[href*=".html"]'); const n = t.querySelector('.pdp-link a, .product-name, .link, h2, h3');
+              const v = t.querySelector('.sales .value[content], .price .value[content], [itemprop=price][content]');
+              return a && n && v ? [a.getAttribute('href'), n.textContent.trim(), v.getAttribute('content')] : null; }).filter(Boolean)"""
+            for t in busquedas()[:150]:
+                try:
+                    await page.goto(base + '/buscador?q=' + quote(t), wait_until='domcontentloaded', timeout=45_000)
+                    await asyncio.sleep(1.5)
+                    for href, nombre, precio in await page.evaluate(js_busca):
+                        fila = producto(href.replace(base, ''), nombre, precio)
+                        if fila:
+                            out[fila[0]] = fila
+                except Exception as e:  # noqa: BLE001
+                    log(f'    {t}: {e}')
+    log(f'  [ahorramas] {len(out)} productos')
 
 
 # ---------------------------------------------------------------- navegador (para webs con protección anti-robots)
