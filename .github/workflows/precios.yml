@@ -4,6 +4,7 @@ name: Precios de los supermercados
 on:
   schedule:
     - cron: '15 4 * * *'
+    - cron: '40 9 * * *'
   workflow_dispatch:
 
 permissions:
