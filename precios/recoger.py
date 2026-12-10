@@ -28,7 +28,7 @@ import sys
 import time
 import unicodedata
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
 
@@ -463,7 +463,7 @@ def ahorramas(ctx):
         if urls:
             log(f'  [ahorramas] {len(urls)} fichas en el sitemap')
             urls.sort(key=lambda u: prev.get(u.replace(base, ''), 0))
-            limite = time.monotonic() + 40 * 60
+            limite = time.monotonic() + 15 * 60
 
             def una(u):
                 if time.monotonic() > limite:
@@ -490,7 +490,7 @@ def ahorramas(ctx):
 async def _ahorramas_navegador(base, prev, out):
     """Con un Firefox real: lee el sitemap y las fichas desde la propia web (de 8 en 8)."""
     from camoufox.async_api import AsyncCamoufox
-    js_lote = """async (urls) => Promise.all(urls.map(async u => { try { const r = await fetch(u, {credentials: 'include'});
+    js_lote = """async (urls) => Promise.all(urls.map(async u => { try { const r = await fetch(u, {credentials: 'include', signal: AbortSignal.timeout(20000)});
       return r.ok ? await r.text() : ''; } catch (e) { return ''; } }))"""
     async with AsyncCamoufox(headless=True, geoip=True, locale='es-ES') as browser:
         page = await browser.new_page()
@@ -504,7 +504,7 @@ async def _ahorramas_navegador(base, prev, out):
         urls = re.findall(r'<loc>\s*([^<\s]+)\s*</loc>', xml)
         log(f'  [ahorramas] navegador: {len(urls)} fichas en el sitemap')
         urls.sort(key=lambda u: prev.get(u.replace(base, ''), 0))
-        limite = time.monotonic() + 40 * 60
+        limite = time.monotonic() + 30 * 60
         for i in range(0, len(urls), 8):
             if time.monotonic() > limite:
                 break
@@ -576,6 +576,9 @@ async def _navegador(portada: str, peticiones, js_cabeceras: str | None = None):
 
 # ---------------------------------------------------------------- principal
 
+# Minutos máximos por supermercado (en total menos de lo que GitHub deja al robot)
+LIMITE = {'mercadona': 15, 'lidl': 10, 'aldi': 10, 'dia': 25, 'carrefour': 25, 'alcampo': 25, 'ahorramas': 40}
+
 SUPERS = {
     'mercadona': mercadona, 'lidl': lidl, 'aldi': aldi, 'dia': dia,
     'carrefour': carrefour, 'alcampo': alcampo, 'ahorramas': ahorramas,
@@ -615,11 +618,17 @@ def main():
         ctx = {'terminos': terminos, 'anterior': anterior, 'parcial': False}
         IMG.clear()
         t0, error, nuevos = time.monotonic(), '', []
+        ex = ThreadPoolExecutor(1)
+        fut = ex.submit(SUPERS[nombre], ctx)
         try:
-            nuevos = SUPERS[nombre](ctx) or []
+            nuevos = fut.result(timeout=LIMITE.get(nombre, 20) * 60) or []
+        except FuturesTimeout:
+            error = f'tardó más de {LIMITE.get(nombre, 20)} minutos y se dejó para mañana'
+            log('  ERROR', error)
         except Exception as e:  # noqa: BLE001
             error = f'{type(e).__name__}: {e}'[:300]
             log('  ERROR', error)
+        ex.shutdown(wait=False)
         seg = int(time.monotonic() - t0)
         if nombre == 'mercadona' and nuevos:
             terminos = busquedas(terminos_desde(nuevos))  # busca en los demás lo que de verdad se vende
@@ -645,6 +654,8 @@ def main():
         estado['s'][nombre] = {'ok': ok, 'n': len(filas), 'hoy': len(nuevos), 'seg': seg, 'error': error,
                                'at': estado['at'] if ok else (estado_prev.get('s', {}).get(nombre, {}).get('at') or '')}
         log(f'  {"OK" if ok else "FALLO"}: {len(nuevos)} hoy, {len(filas)} guardados, {seg} s {error}')
+        # Se guarda el resumen después de cada súper: si el robot se corta, lo hecho no se pierde
+        json.dump(estado, open(os.path.join(a.salida, 'estado.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     json.dump(estado, open(os.path.join(a.salida, 'estado.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     buenos = sum(1 for v in estado['s'].values() if v['ok'])
     log(f'Terminado: {buenos} de {len(SUPERS)} supermercados actualizados.')
@@ -652,4 +663,6 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    codigo = main()
+    sys.stdout.flush()
+    os._exit(codigo)  # corta cualquier búsqueda que se quedara colgada
